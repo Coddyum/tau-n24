@@ -56,7 +56,9 @@ comme nuit possible ; l'utilisateur confirme ou refuse.
 ### 3.1 Épisodes et marqueur de phase
 
 Les sessions de sommeil principal sont fusionnées en épisodes quand l'éveil intermédiaire dure
-moins de 3 h ; les épisodes de moins de 2 h de sommeil sont exclus. Le marqueur de phase de
+moins de 3 h ; les épisodes de moins de 2 h de sommeil sont exclus. Deux épisodes dont les milieux sont à moins
+de 12 h (un demi-cycle) forment une nuit coupée en deux : le plus long donne l'horaire du cycle, et le sommeil
+des deux s'additionne (compter deux cycles gonflait sinon la marge d'erreur de plusieurs heures). Le marqueur de phase de
 l'épisode $i$ est son milieu $t_i$ (milieu entre endormissement estimé et réveil), plus stable que
 l'endormissement seul.
 
@@ -89,7 +91,26 @@ d'où les estimateurs $\hat q^2 = 1{,}6\,(V_2 - V_1)$ et $\hat\sigma_e^2 = (V_1 
 inférieurement (10 et 15 min d'écart-type). Le facteur 1,6 compense la part de marche aléatoire
 absorbée par l'ajustement linéaire.
 
-### 3.4 Prévision
+### 3.4 Caféine
+
+La dérive $\hat P$ est estimée sur des nuits où l'utilisateur consomme des stimulants : elle décrit donc
+le rythme **tel qu'il est vécu**, pas la période intrinsèque mesurée en protocole sans caféine. Ce qui reste
+à modéliser est l'**écart** d'une nuit à l'autre. La caféine encore présente à l'endormissement $c_i$
+(§ 5, modèle de Bateman à deux vitesses) entre comme covariable des résidus, par régression ridge pondérée
+sur l'écart à la moyenne $\tilde c_i = c_i - \bar c$ :
+
+$$\hat\beta = \frac{\sum_i w_i\,\tilde c_i\,r_i}{\sum_i w_i\,\tilde c_i^{\,2} + \lambda_c \sum_i w_i},
+\qquad \lambda_c = (40\ \text{mg})^2$$
+
+$\hat\beta$ est borné à 50 min / 100 mg et n'est estimé qu'à partir de 8 nuits exploitables et d'un
+écart-type de $c_i$ d'au moins 25 mg ; sinon $\hat\beta = 0$ et rien ne change. Les résidus corrigés
+$r_i - \hat\beta\,\tilde c_i$ alimentent la décomposition de l'erreur (§ 3.3), ce qui **resserre** la marge
+quand la caféine explique une part de la dispersion. La correction $\hat\beta\,\tilde c$ n'est appliquée
+qu'à la nuit à venir, pour laquelle les prises sont connues (bornée à ±90 min) ; au-delà, l'horizon suppose
+une consommation habituelle. Le sens est celui attendu : l'effet retardant de la caféine du soir sur la
+phase circadienne est documenté [5].
+
+### 3.5 Prévision
 
 Pour le cycle $k$, à $c = k - k_{\text{dernier}}$ cycles d'horizon :
 
@@ -104,15 +125,17 @@ $$\sigma^2(c) = \Big[\sigma_e^2\big(1 + \tfrac{1}{n_\text{eff}}\big) + c\,q^2 + 
 Le terme $c^2\,\operatorname{Var}(\hat P)$ (erreur sur la dérive elle-même, multipliée par l'horizon)
 domine au-delà de deux semaines. Endormissement et réveil prévus valent $\hat t_k \mp \bar D/2$.
 
-### 3.5 Grandeurs affichées
+### 3.6 Grandeurs affichées
 
 - **Probabilité d'être endormi** à l'instant $t$ :
   $p(t) = \Phi\!\left(\frac{t-\text{endormissement}}{\sigma}\right)\left[1-\Phi\!\left(\frac{t-\text{réveil}}{\sigma}\right)\right]$.
-  Elle colore la frise : lavande si $p > 0{,}5$, trait doré sinon, opacité $|2p-1|$.
+  Elle colore la frise : lavande si $p > 0{,}5$, voile sable sinon, opacité $|2p-1|$.
 - **Fiabilité du jour** : probabilité que l'endormissement réel tombe à ±1 h de la prévision,
   $\operatorname{erf}\!\left(\frac{1\,\text{h}}{\sigma\sqrt 2}\right)$.
 - **Créneau sûr** : plage d'éveil resserrée de $1{,}3\,\sigma$ à chaque bord prévu
   (≈ 90 % par bord, ≈ 80 % sur la plage entière).
+- **Trop tôt pour prévoir** : au-delà de $\sigma > 4$ h, aucune heure n'est affichée pour le jour
+  (fiabilité < 20 %) ; l'accueil montre alors les dernières nuits réelles.
 - **Conditionnement à l'instant présent** : si l'endormissement prévu est passé sans session
   en cours, la prévision est décalée à maintenant + 15 min ; pendant une session, le réveil
   prévu part de l'endormissement réel.
@@ -152,9 +175,12 @@ de J+1 à J+5 (`PredictorTest`).
 Pour chaque épisode, le **retard d'endormissement** $\delta_i$ est l'écart entre l'endormissement
 observé et la tendance du modèle.
 
-- **Caféine** : moyenne de $\delta$ pour les nuits précédées d'une prise dans les 6 h avant
-  l'endormissement, moins la moyenne des autres nuits. L'effet retardant de la caféine du soir
-  sur la phase circadienne est documenté chez l'humain [5].
+- **Caféine** : la quantité encore présente à l'endormissement suit un modèle à un compartiment avec
+  absorption d'ordre 1 (Bateman), à deux vitesses — libération immédiate (pic ≈ 1 h) et libération
+  lente / microencapsulée (pic ≈ 4 h) — et une demi-vie d'élimination de 5 h. La sensibilité
+  $\hat\beta$ (min par 100 mg) est estimée par la régression du § 3.4 et affichée telle quelle ;
+  tant qu'elle n'est pas estimable, l'app retombe sur une comparaison de moyennes entre les nuits
+  au-dessus et en dessous de 50 mg résiduels.
 - **Lumière forte** : décalage d'une nuit à la suivante $\Delta = \delta_{b} - \delta_{a}$, comparé
   selon qu'une exposition a eu lieu dans les 3 h suivant le réveil (**matin biologique**) ou dans
   les 4 h précédant l'endormissement suivant (**soir biologique**). Ces fenêtres sont définies
@@ -193,13 +219,16 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 | Fichier | Rôle |
 | --- | --- |
-| `Predictor.kt` | Épisodes, régression pondérée, décomposition de l'erreur, prévisions |
+| `Predictor.kt` | Épisodes, régression pondérée, covariable caféine, décomposition de l'erreur, prévisions |
+| `Caffeine.kt` | Pharmacocinétique à deux vitesses, doses par produit |
 | `Timeline.kt` | Frise réel + prévu, plages éveillées, créneau sûr |
 | `Insights.kt` | Effets caféine / lumière, détection des nuits oubliées |
 | `LockGuard.kt`, `Usage.kt` | Garde « tel posé » à partir des événements de verrouillage |
 | `Notif.kt`, `Glance.kt` | Écran verrouillé, tuile rapide, widget |
 | `Store.kt`, `Demo.kt` | Stockage local, jeu de démonstration fictif |
-| `MainActivity.kt`, `DaysView.kt`, `HistoryActivity.kt` | Interface |
+| `MainActivity.kt` | Accueil : prochain sommeil, 7 jours, journal |
+| `CalendarActivity.kt`, `RhythmActivity.kt`, `HistoryActivity.kt` | Calendrier, rythme et effets, historique |
+| `Days.kt`, `DaysView.kt`, `Ui.kt` | Lignes et fiches de jour, frise, palette et composants |
 
 Les fonctions de calcul (`Predictor`, `Timeline`, `Insights`, `LockGuard`) sont en Kotlin pur,
 sans dépendance Android, et couvertes par les tests JVM.

@@ -114,10 +114,26 @@ object Store {
     }
 
     @Synchronized
-    fun addEvent(ctx: Context, type: EventType, at: Long = System.currentTimeMillis()) {
+    fun addEvent(ctx: Context, type: EventType, at: Long = System.currentTimeMillis(), preset: Caffeine.Preset? = null) {
         list(ctx)
-        eventCache!! += Event(newId(ctx), type, at)
+        eventCache!! += Event(newId(ctx), type, at, preset?.mg, preset?.slowMg, preset?.name)
         save(ctx)
+    }
+
+    // ---- produits caféinés et leur dose (modifiables pour coller au paquet)
+    fun presets(ctx: Context): List<Caffeine.Preset> {
+        val raw = prefs(ctx).getString("caffeine_presets", null) ?: return Caffeine.DEFAULT_PRESETS
+        val a = JSONArray(raw)
+        return List(a.length()) {
+            val o = a.getJSONObject(it)
+            Caffeine.migrate(Caffeine.Preset(o.getString("name"), o.getInt("mg"), o.getInt("slow")))
+        }
+    }
+
+    fun savePresets(ctx: Context, list: List<Caffeine.Preset>) {
+        val a = JSONArray()
+        list.forEach { a.put(JSONObject().put("name", it.name).put("mg", it.mg).put("slow", it.slowMg)) }
+        prefs(ctx).edit().putString("caffeine_presets", a.toString()).apply()
     }
 
     @Synchronized
@@ -166,7 +182,12 @@ object Store {
             val ev = root.optJSONArray("events") ?: JSONArray()
             for (i in 0 until ev.length()) {
                 val o = ev.getJSONObject(i)
-                events += Event(o.getLong("id"), EventType.valueOf(o.getString("type")), o.getLong("at"))
+                events += Caffeine.migrate(Event(
+                    o.getLong("id"), EventType.valueOf(o.getString("type")), o.getLong("at"),
+                    if (o.has("mg")) o.getInt("mg") else null,
+                    if (o.has("slow")) o.getInt("slow") else null,
+                    if (o.has("label")) o.getString("label") else null,
+                ))
             }
         }
         cache = sessions
@@ -191,7 +212,11 @@ object Store {
         }
         val ev = JSONArray()
         eventCache.orEmpty().sortedBy { it.at }.forEach { e ->
-            ev.put(JSONObject().put("id", e.id).put("type", e.type.name).put("at", e.at))
+            ev.put(JSONObject().put("id", e.id).put("type", e.type.name).put("at", e.at).apply {
+                e.mg?.let { put("mg", it) }
+                e.slowMg?.let { put("slow", it) }
+                e.label?.let { put("label", it) }
+            })
         }
         val root = JSONObject().put("version", 2).put("sessions", arr).put("events", ev)
         val f = file(ctx)

@@ -45,14 +45,19 @@ object Demo {
             val restStart = o - 15 * MIN
             val scroll = if (rnd.nextInt(3) == 0) (20 + rnd.nextInt(60)) * MIN else 0L
             out += Session(id++, Kind.SLEEP, restStart - scroll, (o + sleep).toLong(), settled = if (scroll > 0) restStart else null)
-            if (i in lateCafe) events += Event(id++, EventType.CAFFEINE, o - (2 + rnd.nextInt(3)) * HOUR)
+            if (i in lateCafe) {
+                val p = if (rnd.nextBoolean()) Caffeine.DEFAULT_PRESETS[0] else Caffeine.DEFAULT_PRESETS[1]
+                events += Event(id++, EventType.CAFFEINE, o - (2 + rnd.nextInt(3)) * HOUR, p.mg, p.slowMg, p.name)
+            }
             if (i in eveningLight) events += Event(id++, EventType.LIGHT, o - (1 + rnd.nextInt(2)) * HOUR - 20 * MIN)
             if (i in morningLight && i > 0) {
                 val prevWake = (raw[i - 1].first + raw[i - 1].second + shift).toLong()
                 events += Event(id++, EventType.LIGHT, prevWake + 40 * MIN)
             }
             // café du « matin » (juste après le réveil) presque tous les jours
-            events += Event(id++, EventType.CAFFEINE, (o + sleep).toLong() + 30 * MIN)
+            Caffeine.DEFAULT_PRESETS[1].let { p ->
+                events += Event(id++, EventType.CAFFEINE, (o + sleep).toLong() + 30 * MIN, p.mg, p.slowMg, p.name)
+            }
         }
         // insomnie : « pas encore endormi » sur quelques nuits
         listOf(5, 12, 19).forEach { i ->

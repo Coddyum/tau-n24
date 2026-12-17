@@ -63,6 +63,73 @@ class PredictorTest {
         assertTrue(errs[4].average() >= errs[0].average())
     }
 
+    /**
+     * Nuit coupée en deux : 7 h, puis 2 h 30 le soir, 9 h avant la nuit suivante.
+     * Même cycle : l'horaire suit la nuit principale, mais les 2 h 30 comptent dans le sommeil.
+     */
+    @Test
+    fun splitNightCountsAsOneCycle() {
+        val t0 = 1_800_000_000_000L
+        val main = (0 until 6).map { i ->
+            val start = t0 + (i * 24.5 * HOUR).toLong()
+            Session(i.toLong(), Kind.SLEEP, start, start + 7 * HOUR)
+        }
+        val extraStart = main[3].start - 9 * HOUR
+        val extra = Session(99, Kind.SLEEP, extraStart, extraStart + (2.5 * HOUR).toLong())
+        val now = main.last().end!! + 2 * HOUR
+        val clean = Predictor.build(main, now, now + 7 * DAY)
+        val noisy = Predictor.build((main + extra).sortedBy { it.start }, now, now + 7 * DAY)
+        println("marge J+1 sans : %.1f h, avec : %.1f h".format(clean.forecasts[0].sdOnset / HOUR, noisy.forecasts[0].sdOnset / HOUR))
+        assertEquals(clean.nights, noisy.nights)
+        assertTrue(abs(noisy.forecasts[0].onset - clean.forecasts[0].onset) < 30 * MIN)
+        assertTrue(noisy.forecasts[0].sdOnset < 2 * HOUR)
+        assertTrue("le sommeil du soir compte", noisy.sleep!! > clean.sleep!!)
+    }
+
+    /**
+     * Caféine : une nuit plus chargée que d'habitude s'endort plus tard.
+     * Le modèle doit retrouver cette sensibilité, s'en servir pour la nuit qui vient, et resserrer sa marge.
+     */
+    @Test
+    fun caffeineShiftIsLearnedAndNarrowsTheMargin() {
+        val t0 = 1_800_000_000_000L
+        val tau = 24.7 * HOUR
+        val sessions = mutableListOf<Session>()
+        val events = mutableListOf<Event>()
+        for (i in 0 until 14) {
+            val dosed = i % 2 == 0
+            val onset = t0 + (i * tau).toLong() + if (dosed) 30 * MIN else 0L
+            sessions += Session(i.toLong(), Kind.SLEEP, onset, onset + 7 * HOUR)
+            // prise 3 h avant l'endormissement : même reste de caféine à chaque nuit dosée
+            if (dosed) events += Event(100L + i, EventType.CAFFEINE, onset - 3 * HOUR, mg = 160, slowMg = 80)
+        }
+        // on ouvre l'app en soirée, 2 h avant le coucher prévu, une prise dans le corps depuis 1 h
+        val bedtime = Predictor.build(sessions, sessions.last().end!! + 2 * HOUR, sessions.last().end!! + 7 * DAY)
+            .forecasts.first { !it.current }.onset
+        val now = bedtime - 2 * HOUR
+        val tonight = events + Event(999, EventType.CAFFEINE, now - HOUR, mg = 160, slowMg = 80)
+        val blind = Predictor.build(sessions, now, now + 7 * DAY)
+        val aware = Predictor.build(sessions, now, now + 7 * DAY, tonight)
+        val perMg = aware.caffeinePerMg
+        println("sensibilité : %.1f min / 100 mg · marge J+1 %.1f h → %.1f h".format(
+            perMg * 100 / MIN, blind.forecasts[0].sdOnset / HOUR, aware.forecasts[0].sdOnset / HOUR))
+        assertTrue("sensibilité positive : $perMg", perMg > 0)
+        // prudent : jamais plus que l'effet réel (~0,33 min/mg), la régression est bridée
+        assertTrue("sensibilité bornée : $perMg", perMg < 0.33 * MIN)
+        assertTrue("la caféine repousse le coucher", aware.forecasts[0].caffeineShift > 5 * MIN)
+        assertTrue("marge resserrée", aware.forecasts[0].sdOnset < blind.forecasts[0].sdOnset)
+    }
+
+    /** Sans journal, ou avec trop peu de nuits, rien ne change : la caféine ne déplace aucune prévision. */
+    @Test
+    fun caffeineIsIgnoredWithoutEnoughData() {
+        val past = simulate(10, 24.8, 3)
+        val now = past.last().end!! + 2 * HOUR
+        val m = Predictor.build(past, now, now + 7 * DAY, listOf(Event(1, EventType.CAFFEINE, now, mg = 160)))
+        assertEquals(0.0, m.caffeinePerMg, 0.0)
+        assertEquals(0L, m.forecasts[0].caffeineShift)
+    }
+
     @Test
     fun activeSleepPredictsWake() {
         val past = simulate(10, 24.8, 7)

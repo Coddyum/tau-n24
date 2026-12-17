@@ -44,6 +44,8 @@ data class Forecast(
     val sdWake: Double,
     val bedtime: Long,
     val current: Boolean,
+    /** Part de ce coucher due à ta caféine, par rapport à une soirée ordinaire (0 si inconnue). */
+    val caffeineShift: Long = 0,
 ) {
     /** Probabilité d'être endormi à l'instant t. */
     fun pAsleep(t: Long): Double =
@@ -63,6 +65,8 @@ data class Model(
     val latency: Long,
     val forecasts: List<Forecast>,
     val fits: List<NightFit> = emptyList(),
+    /** Retard d'endormissement par mg de caféine encore active, mesuré sur tes nuits. 0 = pas mesurable. */
+    val caffeinePerMg: Double = 0.0,
 ) {
     val drift: Long? get() = period?.minus(DAY)
     val awake: Long? get() = if (period != null && sleep != null) period - sleep else null
@@ -89,14 +93,22 @@ object Predictor {
     private const val PRIOR_WEIGHT = 2.0
     private const val MERGE_GAP = 3 * HOUR
     private const val MIN_BLOCK = 2 * HOUR
+    private const val SAME_CYCLE = 12.0 * HOUR // moins d'un demi-cycle d'écart = même cycle
     private const val DEFAULT_LATENCY = 15 * MIN // après le tel posé
+
+    // --- caféine : combien une nuit plus chargée que d'habitude décale ton endormissement
+    private const val CAFFEINE_MIN_NIGHTS = 8
+    private const val CAFFEINE_MIN_SPREAD = 25.0            // mg d'écart-type : sans variation, rien à mesurer
+    private const val CAFFEINE_RIDGE = 40.0 * 40.0          // tire vers 0 tant que tes nuits se ressemblent
+    private const val CAFFEINE_MAX_PER_MG = 0.5 * MIN       // 50 min / 100 mg : garde-fou, jamais atteint en pratique
+    private const val CAFFEINE_MAX_SHIFT = 90.0 * MIN       // la caféine ne pilote pas la prévision à elle seule
 
     private class Block(val onset: Long, val end: Long, val asleep: Long) {
         val mid: Double get() = (onset + end) / 2.0
         val span: Long get() = end - onset
     }
 
-    fun build(sessions: List<Session>, now: Long, horizonEnd: Long): Model {
+    fun build(sessions: List<Session>, now: Long, horizonEnd: Long, events: List<Event> = emptyList()): Model {
         val known = sessions.mapNotNull { it.latencyMin?.toDouble() }
         val latency = if (known.isEmpty()) DEFAULT_LATENCY else (median(known) * MIN).toLong()
 
@@ -114,7 +126,18 @@ object Predictor {
                     blocks += Block(onset, end, end - onset)
                 }
             }
-        val usable = blocks.filter { it.asleep >= MIN_BLOCK }.takeLast(90)
+        // Nuit coupée en deux (ex. 5 h le matin, puis 2 h le soir) : deux blocs à moins d'un demi-cycle
+        // appartiennent au même cycle. Le plus long donne l'horaire (sinon le cycle compterait double et la
+        // marge d'erreur exploserait), les heures de l'autre s'ajoutent au sommeil de ce cycle.
+        val usable = mutableListOf<Block>()
+        for (b in blocks.filter { it.asleep >= MIN_BLOCK }) {
+            val last = usable.lastOrNull()
+            if (last != null && b.mid - last.mid < SAME_CYCLE) {
+                val main = if (b.asleep > last.asleep) b else last
+                usable[usable.lastIndex] = Block(main.onset, main.end, last.asleep + b.asleep)
+            } else usable += b
+        }
+        while (usable.size > 90) usable.removeAt(0)
         val n = usable.size
         if (n < MIN_NIGHTS) return Model(n, null, null, latency, emptyList())
 
@@ -142,7 +165,22 @@ object Predictor {
         }
 
         // --- dispersion autour de la droite
-        val r = DoubleArray(n) { t[it] - (a + period * k[it]) }
+        val raw = DoubleArray(n) { t[it] - (a + period * k[it]) }
+
+        // --- ce que la caféine explique dans cette dispersion
+        // Ta dérive moyenne contient déjà ta consommation habituelle : elle est mesurée sur des nuits où tu
+        // en prends. Ce qui reste à mesurer, c'est l'écart — une nuit plus chargée que d'habitude s'endort-elle
+        // plus tard ? Régression ridge bornée : sans assez de nuits ni de variation, beta vaut 0 et rien ne bouge.
+        val cafe = DoubleArray(n) { Caffeine.active(events, usable[it].onset) }
+        val cafeMean = wsum(w) { cafe[it] } / sw
+        val dev = DoubleArray(n) { cafe[it] - cafeMean }
+        val devVar = wsum(w) { dev[it] * dev[it] }
+        val beta = if (n >= CAFFEINE_MIN_NIGHTS && sqrt(devVar / sw) >= CAFFEINE_MIN_SPREAD)
+            (wsum(w) { dev[it] * raw[it] } / (devVar + CAFFEINE_RIDGE * sw))
+                .coerceIn(-CAFFEINE_MAX_PER_MG, CAFFEINE_MAX_PER_MG)
+        else 0.0
+        // le reste, une fois la caféine retirée : c'est lui qui donne la marge d'erreur
+        val r = DoubleArray(n) { raw[it] - beta * dev[it] }
         val s2 = wsum(w) { r[it] * r[it] } / sw * n / (n - 2.0)
         // Deux sources d'erreur, mesurées sur tes données :
         //  - e2 : le bruit d'une nuit à l'autre (ne s'accumule pas)
@@ -178,6 +216,11 @@ object Predictor {
         val kLast = k[n - 1]
         val rLast = r[n - 1]
         fun mid(kk: Double) = a + period * kk + rLast * rho.pow(kk - kLast)
+        // Ta caféine n'est connue que pour la nuit qui vient ; au-delà, on suppose une soirée ordinaire.
+        fun shiftAt(onset: Long): Long =
+            if (beta == 0.0 || onset - now > DAY) 0L
+            else (beta * (Caffeine.active(events, onset) - cafeMean))
+                .coerceIn(-CAFFEINE_MAX_SHIFT, CAFFEINE_MAX_SHIFT).toLong()
         // Erreur sur la dérive moyenne elle-même : sur une marche aléatoire, elle vaut ~q2 / nb de cycles,
         // et elle se multiplie par l'horizon (c'est elle qui domine au-delà de 2 semaines).
         val slopeVar = q2 / max(nEff, 1.0) + s2 / (sxx + PRIOR_WEIGHT)
@@ -203,24 +246,29 @@ object Predictor {
 
         var guard = 0
         while (guard++ < 400) {
-            var onset = (mid(kk) - span / 2).toLong()
-            var wake = (mid(kk) + span / 2).toLong()
+            val base = mid(kk)
+            // la caféine se lit à l'heure du coucher, qu'elle décale elle-même : une passe suffit
+            var shift = shiftAt((base - span / 2).toLong())
+            var onset = (base - span / 2).toLong() + shift
+            var wake = (base + span / 2).toLong() + shift
             if (onset > horizonEnd) break
             if (wake < now || onset < notBefore) { kk++; continue }
             if (onset < now && active == null) {
                 // en retard sur la prévision : pas encore endormi
                 onset = now + 15 * MIN
                 wake = (onset + span).toLong()
+                shift = 0
             }
-            out += Forecast(onset, wake, sdEdge(kk), sdEdge(kk), onset - latency, current = false)
+            out += Forecast(onset, wake, sdEdge(kk), sdEdge(kk), onset - latency, current = false, caffeineShift = shift)
             kk++
         }
 
         // retard d'endormissement de chaque nuit par rapport à la tendance (sert aux effets caféine / lumière)
+        // les écarts bruts (caféine comprise) : c'est sur eux que portent les comparaisons caféine / lumière
         val fits = usable.indices.map { i ->
-            NightFit(usable[i].onset, usable[i].end, r[i] - (usable[i].span - span) / 2)
+            NightFit(usable[i].onset, usable[i].end, raw[i] - (usable[i].span - span) / 2)
         }
-        return Model(n, period.toLong(), asleep.toLong(), latency, out, fits)
+        return Model(n, period.toLong(), asleep.toLong(), latency, out, fits, beta)
     }
 
     private inline fun wsum(w: DoubleArray, f: (Int) -> Double): Double {

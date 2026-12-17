@@ -55,3 +55,28 @@ class InsightsTest {
         assertTrue(Forgotten.candidates(locked, sessions, setOf((t0 + HOUR) / MIN), now).isEmpty())
     }
 }
+
+class CaffeineTest {
+    private val t0 = 1_800_000_000_000L
+
+    @Test
+    fun immediateCaffeineHalvesInAboutFiveHours() {
+        val e = listOf(Event(1, EventType.CAFFEINE, t0, mg = 100))
+        val at5h = Caffeine.active(e, t0 + 5 * HOUR)
+        assertEquals(52.6, at5h, 1.0)
+    }
+
+    @Test
+    fun slowReleasePeaksLaterAndLastsLonger() {
+        val fast = listOf(Event(1, EventType.CAFFEINE, t0, mg = 155, slowMg = 0))
+        val slow = listOf(Event(1, EventType.CAFFEINE, t0, mg = 155, slowMg = 135))
+        // 1 h après : la version lente est encore en train d'arriver
+        assertTrue(Caffeine.active(slow, t0 + HOUR) < Caffeine.active(fast, t0 + HOUR))
+        // 8 h après : il en reste plus avec la libération lente (~67 mg contre ~54 mg)
+        assertTrue(Caffeine.active(slow, t0 + 8 * HOUR) > Caffeine.active(fast, t0 + 8 * HOUR) * 1.2)
+        // pic : ~1 h en immédiat, ~4 h en lente
+        fun peak(e: List<Event>) = (0..600 step 5).maxByOrNull { Caffeine.active(e, t0 + it * MIN) }!!
+        assertTrue(peak(fast) <= 90)
+        assertTrue(peak(slow) >= 180)
+    }
+}

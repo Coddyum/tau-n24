@@ -4,8 +4,15 @@ import kotlin.math.abs
 
 enum class EventType { CAFFEINE, LIGHT }
 
-/** Un événement ponctuel noté dans le journal. */
-data class Event(val id: Long, val type: EventType, val at: Long)
+/** Un événement ponctuel noté dans le journal. Caféine : dose totale et part à libération lente, en mg. */
+data class Event(
+    val id: Long,
+    val type: EventType,
+    val at: Long,
+    val mg: Int? = null,
+    val slowMg: Int? = null,
+    val label: String? = null,
+)
 
 /** Effet mesuré : moyenne avec / sans, en ms. null tant qu'il manque des nuits. */
 data class Effect(val withN: Int, val withoutN: Int, val delta: Double?) {
@@ -14,13 +21,12 @@ data class Effect(val withN: Int, val withoutN: Int, val delta: Double?) {
 
 /**
  * Kotlin pur. Compare tes nuits entre elles, sans conseil médical :
- *  - caféine prise moins de 6 h avant de te coucher → endormissement plus tard que ta tendance ?
+ *  - caféine encore active à l'endormissement (≥ 50 mg, voir [Caffeine]) → endormissement plus tard ?
  *  - lumière forte en « soir biologique » (4 h avant ton coucher) ou en « matin biologique »
  *    (3 h après ton réveil) → la nuit suivante arrive plus tard / plus tôt que prévu ?
  */
 object Insights {
     const val MIN_GROUP = 3
-    const val CAFFEINE_WINDOW = 6 * HOUR
     const val EVENING_WINDOW = 4 * HOUR
     const val MORNING_WINDOW = 3 * HOUR
 
@@ -30,8 +36,7 @@ object Insights {
     )
 
     fun caffeine(fits: List<NightFit>, events: List<Event>): Effect {
-        val cafe = events.filter { it.type == EventType.CAFFEINE }.map { it.at }
-        val (w, wo) = fits.partition { f -> cafe.any { it in (f.onset - CAFFEINE_WINDOW) until f.onset } }
+        val (w, wo) = fits.partition { f -> Caffeine.active(events, f.onset) >= Caffeine.ACTIVE_THRESHOLD }
         return compare(w.map { it.delay }, wo.map { it.delay })
     }
 
