@@ -22,7 +22,7 @@
             android:fontFamily="sans-serif-light"
             android:maxLines="1"
             android:text="~15:01"
-            android:textColor="#FFA5B4FC"
+            android:textColor="@color/sleep"
             android:textSize="22sp" />
 
         <TextView
@@ -32,7 +32,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="sûr jusqu'à 14:01"
-            android:textColor="#FF8D8D9A"
+            android:textColor="@color/dim"
             android:textSize="12sp" />
     </LinearLayout>
 
@@ -46,6 +46,6 @@
         android:paddingStart="18dp"
         android:paddingEnd="18dp"
         android:text="Dormir"
-        android:textColor="#FF0C0D1A"
+        android:textColor="@color/on_sleep"
         android:textSize="14sp" />
 </LinearLayout>

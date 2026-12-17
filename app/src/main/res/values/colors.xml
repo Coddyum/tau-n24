@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Même palette que Ui.kt (Soft Minimalism de nuit). -->
+<resources>
+    <color name="bg">#FF111116</color>
+    <color name="surface">#FF1A1A21</color>
+    <color name="text">#FFECEAF2</color>
+    <color name="dim">#FF9A98A8</color>
+    <color name="sleep">#FFB3B7EE</color>
+    <color name="on_sleep">#FF16172B</color>
+    <color name="wake">#FFEBC9A0</color>
+</resources>

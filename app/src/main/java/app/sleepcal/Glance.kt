@@ -22,7 +22,7 @@ import kotlin.math.roundToInt
  */
 object Glance {
 
-    class Row(val label: String, val start: Long, val end: Long, val awake: String, val confidence: Double?)
+    class Row(val label: String, val start: Long, val end: Long, val awake: String, val confidence: Double?, val vague: Boolean = false)
 
     class Info(
         val title: String,
@@ -48,17 +48,10 @@ object Glance {
         refresh(ctx, force = true)
     }
 
-    fun windowText(w: Window, day: Long, end: Long) = when {
-        w.from <= day && w.to >= end -> "toute la journée"
-        w.from <= day -> "jusqu'à ${Ui.clock(w.to)}"
-        w.to >= end -> "dès ${Ui.clock(w.from)}"
-        else -> "${Ui.clock(w.from)} – ${Ui.clock(w.to)}"
-    }
-
     fun build(ctx: Context, now: Long = System.currentTimeMillis()): Info {
         val sessions = Store.all(ctx)
         val today = Ui.dayStart(now)
-        val m = Predictor.build(sessions, now, Ui.addDays(today, 3))
+        val m = Predictor.build(sessions, now, Ui.addDays(today, 3), Store.events(ctx))
         val sleeps = Timeline.sleeps(sessions, m, now)
         val active = sessions.firstOrNull { it.end == null }
         val rows = (0..1).map { off ->
@@ -66,10 +59,12 @@ object Glance {
             val end = Ui.addDays(day, 1)
             val wins = Timeline.awake(sleeps, day, end)
             val f = m.forecasts.firstOrNull { !it.current && it.onset in day until end }
+            val blur = m.ready && Days.vague(m, day, end, now)
             Row(
                 if (off == 0) "Aujourd'hui" else "Demain", day, end,
-                if (!m.ready) "" else if (wins.isEmpty()) "endormi" else wins.joinToString(" · ") { windowText(it, day, end) },
+                if (m.ready) Days.awakeLine(sleeps, day, end) else "",
                 f?.confidence,
+                blur,
             )
         }
         val next = m.forecasts.firstOrNull { !it.current }
@@ -79,8 +74,8 @@ object Glance {
         val (title, text) = when {
             active != null && cur != null -> {
                 big = "~${Ui.clock(cur.wake)}"
-                small = "réveil prévu · ± ${Ui.dur(cur.sdWake.toLong())}"
-                "Réveil prévu ~${Ui.clock(cur.wake)}" to "± ${Ui.dur(cur.sdWake.toLong())}"
+                small = "réveil prévu, à ${Ui.margin(cur.sdWake)} près"
+                "Réveil prévu ~${Ui.clock(cur.wake)}" to "à ${Ui.margin(cur.sdWake)} près"
             }
             active != null -> {
                 big = Ui.dur(now - active.start)
@@ -96,11 +91,10 @@ object Glance {
                 val safe = Timeline.awake(sleeps, now, next.wake).firstOrNull()?.safe()?.second
                 val day = if (Ui.dayStart(next.onset) == today) "" else " ${Ui.relDay(next.onset, now).lowercase()}"
                 big = "~${Ui.clock(next.onset)}$day"
-                small = safe?.takeIf { it > now }?.let { "sûr jusqu'à ${Ui.clock(it)} · ${(next.confidence * 100).roundToInt()} %" }
-                    ?: "${(next.confidence * 100).roundToInt()} % de fiabilité"
+                val word = if (next.sdOnset > Days.VAGUE_SD) "encore très incertaine" else Days.confidenceWord(next.confidence, feminine = true)
+                small = safe?.takeIf { it > now }?.let { "éveillé sans risque jusqu'à ${Ui.clock(it)}" } ?: "prévision $word"
                 "Prochain sommeil ~${Ui.clock(next.onset)}$day" to
-                    (safe?.takeIf { it > now }?.let { "Créneau sûr jusqu'à ${Ui.clock(it)} · " } ?: "") +
-                    "${(next.confidence * 100).roundToInt()} % de fiabilité"
+                    (safe?.takeIf { it > now }?.let { "Éveillé sans risque jusqu'à ${Ui.clock(it)}" } ?: "Prévision $word")
             }
             else -> "SleepCal" to ""
         }
@@ -148,7 +142,7 @@ object Glance {
                 this.color = color; textSize = sp * d; typeface = Ui.font(w); textAlign = align; fontFeatureSettings = "tnum"
             }
         val bg = paint(Ui.SURFACE, 0f)
-        c.drawRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), 20 * d, 20 * d, bg)
+        c.drawRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), 26 * d, 26 * d, bg)
 
         val x0 = pad
         val x1 = w - pad
@@ -159,12 +153,9 @@ object Glance {
             y += headerH
         }
 
-        val label = paint(Ui.TEXT, 13f, Ui.W.MEDIUM)
-        val awake = paint(Ui.TEXT, 13f, align = Paint.Align.RIGHT)
-        val chipBg = paint(Ui.SURFACE_2, 0f)
-        val chipText = paint(Ui.TEXT, 10f, Ui.W.MEDIUM, Paint.Align.CENTER)
-        val col = Paint()
-        val track = paint(Ui.TRACK, 0f)
+        val label = paint(Ui.TEXT, 13f)
+        val awake = paint(Ui.DIM, 13f, align = Paint.Align.RIGHT)
+        val faint = paint(Ui.FAINT, 13f, align = Paint.Align.RIGHT)
         val nowP = paint(Ui.NOW_LINE, 0f).apply { strokeWidth = 2 * d; strokeCap = Paint.Cap.ROUND }
         val sun: Drawable = ctx.getDrawable(R.drawable.ic_sun)!!.mutate().apply { setTint(Ui.WAKE) }
         val stripH = 10 * d
@@ -173,44 +164,21 @@ object Glance {
         for (row in info.rows) {
             val ty = y + 14 * d
             c.drawText(row.label, x0, ty, label)
-            row.confidence?.let { conf ->
-                val pct = "${(conf * 100).roundToInt()} %"
-                val cx = x0 + label.measureText(row.label) + 8 * d
-                val cw = chipText.measureText(pct) + 12 * d
-                chipText.color = if (conf >= 0.7) Ui.SLEEP else if (conf >= 0.4) Ui.TEXT else Ui.DIM
-                c.drawRoundRect(cx, ty - 11 * d, cx + cw, ty + 4 * d, 8 * d, 8 * d, chipBg)
-                c.drawText(pct, cx + cw / 2, ty, chipText)
-            }
             if (row.awake.isNotEmpty()) {
-                c.drawText(row.awake, x1, ty, awake)
-                val s = (12 * d).roundToInt()
-                val r = (x1 - awake.measureText(row.awake) - 5 * d).roundToInt()
-                sun.setBounds(r - s, (ty - s + 1 * d).roundToInt(), r, (ty + d).roundToInt())
-                sun.draw(c)
+                c.drawText(row.awake, x1, ty, if (row.vague) faint else awake)
+                run {
+                    sun.setTint(if (row.vague) Ui.FAINT else Ui.WAKE)
+                    val s = (12 * d).roundToInt()
+                    val r = (x1 - awake.measureText(row.awake) - 5 * d).roundToInt()
+                    sun.setBounds(r - s, (ty - s + 1 * d).roundToInt(), r, (ty + d).roundToInt())
+                    sun.draw(c)
+                }
             }
 
             val top = y + 24 * d
             val bot = top + stripH
-            val clip = Path().apply { addRoundRect(RectF(x0, top, x1, bot), stripH / 2, stripH / 2, Path.Direction.CW) }
-            c.save()
-            c.clipPath(clip)
-            c.drawRect(x0, top, x1, bot, track)
+            Strip.draw(c, x0, top, x1, bot, row.start, row.end, info.sleeps, info.now)
             val len = (row.end - row.start).toFloat()
-            var px = 0f
-            while (px < bw) {
-                val t = row.start + ((px + 1.5f) / bw * len).toLong()
-                val p = Timeline.pAsleep(info.sleeps, t, info.now)
-                val certainty = abs(2 * p - 1)
-                if (certainty > 0.04) {
-                    val asleep = p >= 0.5
-                    col.color = if (asleep) Ui.SLEEP else Ui.WAKE
-                    col.alpha = (certainty * if (asleep) 255 else 235).roundToInt()
-                    val inset = if (asleep) 0f else (stripH - 3.5f * d) / 2
-                    c.drawRect(x0 + px, top + inset, minOf(x0 + px + 3f, x1), bot - inset, col)
-                }
-                px += 3f
-            }
-            c.restore()
             if (info.now in row.start until row.end) {
                 val nx = x0 + bw * ((info.now - row.start) / len)
                 c.drawLine(nx, top - 4 * d, nx, bot + 4 * d, nowP)
